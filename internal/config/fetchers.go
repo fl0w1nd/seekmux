@@ -36,9 +36,12 @@ type Worker struct {
 	// keep the stored one.
 	Token     string `json:"token"`
 	TokenHint string `json:"token_hint,omitempty"`
-	// Profile is the Chrome profile the worker reads with, by its OpenCLI
+	// Profile is the browser profile the worker reads with, by its OpenCLI
 	// context id; empty leaves the choice to OpenCLI.
 	Profile string `json:"profile,omitempty"`
+	// AutoStart has the worker open Profile when it starts, and when a
+	// request finds it closed. It needs a Profile.
+	AutoStart bool `json:"auto_start,omitempty"`
 }
 
 // FetcherType describes the software a self-hosted fetcher's workers run.
@@ -52,7 +55,7 @@ type FetcherType struct {
 	Adapters []string `json:"adapters,omitempty"`
 }
 
-// FetcherOpenCLI reads pages in a logged-in Chrome on each worker, through
+// FetcherOpenCLI reads pages in a logged-in browser on each worker, through
 // OpenCLI.
 const FetcherOpenCLI = "opencli"
 
@@ -149,6 +152,7 @@ func (c *Config) normalizeFetchers() {
 				w.Name = w.ID
 			}
 			w.Token, w.Profile = strings.TrimSpace(w.Token), strings.TrimSpace(w.Profile)
+			w.AutoStart = w.AutoStart && w.Profile != ""
 		}
 	}
 }

@@ -424,3 +424,91 @@ func TestHubSearchNeedsTheFeature(t *testing.T) {
 		t.Fatalf("posts = %+v, err = %v", posts, err)
 	}
 }
+
+// A worker that opens its browser by itself takes requests for the chosen
+// profile while that is closed, and only for it.
+func TestHubSendsToAClosedProfileTheWorkerStarts(t *testing.T) {
+	var settings atomic.Value
+	settings.Store(Settings{Profile: "p1", AutoStart: true})
+	hub := &Hub{Lookup: newTokens(map[string]string{"secret": "w1"}).lookup, Settings: func(string) Settings { return settings.Load().(Settings) }}
+	server := httptest.NewServer(hub)
+	t.Cleanup(server.Close)
+	m := hello("secret", &State{Profiles: []Profile{{ID: "p1", Startable: true}, {ID: "p2", Startable: true}}})
+	m.Features = []string{FeatureAutoStart}
+	w, err := dial(t, server.URL, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := w.read(); err != nil || got.Type != TypeSettings || got.Settings == nil || *got.Settings != settings.Load() {
+		t.Fatalf("settings = %+v, %v", got, err)
+	}
+	if !hub.Online("w1") {
+		t.Fatal("a worker that starts its browser must count as online")
+	}
+
+	refused := func(profile, code string) {
+		t.Helper()
+		var werr *Error
+		if _, err := hub.Fetch(context.Background(), "w1", Request{URL: "https://a.b", Profile: profile}); !errors.As(err, &werr) || werr.Code != code {
+			t.Fatalf("profile %q: err = %v, want %s", profile, err, code)
+		}
+	}
+	refused("p2", CodeBrowserUnavailable)
+	refused("", CodeBrowserUnavailable)
+	go func() {
+		m, _ := w.read()
+		w.send(Message{Type: TypeResult, ID: m.ID, Page: &Page{URL: m.URL, Content: "body"}})
+	}()
+	if page, err := hub.Fetch(context.Background(), "w1", Request{URL: "https://a.b", Profile: "p1"}); err != nil || page.Content != "body" {
+		t.Fatalf("page = %+v, %v", page, err)
+	}
+
+	// A request that comes before the recheck of a change brings the change along.
+	settings.Store(Settings{Profile: "p2", AutoStart: true})
+	go func() {
+		first, _ := w.read()
+		m, _ := w.read()
+		if first.Type != TypeSettings || first.Settings.Profile != "p2" {
+			m.URL = "sent before the settings"
+		}
+		w.send(Message{Type: TypeResult, ID: m.ID, Page: &Page{URL: m.URL, Content: "body"}})
+	}()
+	if page, err := hub.Fetch(context.Background(), "w1", Request{URL: "https://a.b", Profile: "p2"}); err != nil || page.URL != "https://a.b" {
+		t.Fatalf("page = %+v, %v", page, err)
+	}
+
+	// Unchanged settings are not sent again; the next frame is the change.
+	hub.Recheck()
+	settings.Store(Settings{Profile: "p1"})
+	hub.Recheck()
+	if got, err := w.read(); err != nil || got.Type != TypeSettings || got.Settings.AutoStart {
+		t.Fatalf("settings = %+v, %v", got, err)
+	}
+	if hub.Online("w1") {
+		t.Fatal("switched off, a closed browser is offline")
+	}
+	refused("p1", CodeBrowserUnavailable)
+
+	// The worker could not open it: it is refused like any closed profile.
+	settings.Store(Settings{Profile: "p1", AutoStart: true})
+	w.send(Message{Type: TypeState, State: &State{Profiles: []Profile{{ID: "p1", StartProblem: "it did not connect"}}}})
+	waitFor(t, func() bool { return !hub.Online("w1") })
+	refused("p1", CodeBrowserUnavailable)
+}
+
+// A worker from before the settings is not sent any, and keeps its rules.
+func TestHubKeepsSettingsFromAnOlderWorker(t *testing.T) {
+	hub := &Hub{Lookup: newTokens(map[string]string{"secret": "w1"}).lookup, Settings: func(string) Settings { return Settings{Profile: "p1", AutoStart: true} }}
+	server := httptest.NewServer(hub)
+	t.Cleanup(server.Close)
+	w, err := dial(t, server.URL, hello("secret", ready("p1")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return hub.Online("w1") })
+	hub.Recheck()
+	go func() { _, _ = hub.Fetch(context.Background(), "w1", Request{URL: "https://a.b", Profile: "p1"}) }()
+	if m, err := w.read(); err != nil || m.Type != TypeFetch {
+		t.Fatalf("the first frame after the welcome = %+v, %v", m, err)
+	}
+}

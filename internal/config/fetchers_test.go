@@ -129,3 +129,15 @@ func TestFetcherValidation(t *testing.T) {
 		}
 	}
 }
+
+// Starting a profile by itself needs one to start.
+func TestAutoStartNeedsAProfile(t *testing.T) {
+	c := withFetcher()
+	ws := c.Fetchers[0].Workers
+	ws[0].Profile, ws[0].AutoStart = "", true
+	ws[1].Profile, ws[1].AutoStart = "p1", true
+	c.Normalize()
+	if ws := c.Fetchers[0].Workers; ws[0].AutoStart || !ws[1].AutoStart {
+		t.Fatalf("workers = %+v", ws)
+	}
+}

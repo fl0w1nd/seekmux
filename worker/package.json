@@ -1,7 +1,7 @@
 {
   "name": "seekmux",
-  "version": "0.0.4",
-  "description": "SeekMux worker: reads pages and searches X for a SeekMux gateway in your logged-in Chrome, through OpenCLI",
+  "version": "0.0.5",
+  "description": "SeekMux worker: reads pages and searches X for a SeekMux gateway in your logged-in browser, through OpenCLI",
   "license": "MIT",
   "repository": {
     "type": "git",

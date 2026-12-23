@@ -17,7 +17,7 @@ It is one small Go binary with a single SQLite file, meant for a cheap server.
 | `search` | AnySearch, Brave, Exa, Firecrawl, Parallel, Perplexity, Tavily | Tried in your priority order; a provider that is rate limited or failing is skipped. |
 | `dev_search` | Firecrawl | Searches issues, merged pull requests, READMEs and documentation sites instead of the web, and returns the passages that matched. |
 | `fetch` | AnySearch, Exa, Firecrawl, Jina Reader, Parallel, Tavily, and self-hosted fetchers | A slow provider is raced by the next one. Given a prompt, a model answers from the page instead of returning all of it. |
-| `x_search` | self-hosted fetchers | Searches posts on X through OpenCLI in a Chrome signed in to X, with X's own search operators. |
+| `x_search` | self-hosted fetchers | Searches posts on X through OpenCLI in a browser signed in to X, with X's own search operators. |
 | `research` | any configured model | An agent searches and reads on its own and returns a sourced report.¹ |
 
 ¹ Also as `research_start` / `research_result` / `research_cancel`, for agents
@@ -34,7 +34,7 @@ Around the tools:
   before switching a rule on. Statistics per domain show where each provider
   is turned away, which is where the next rule belongs.
 - **Self-hosted fetchers**: pages that need a login, such as X or Reddit
-  posts, read in your own signed-in Chrome on machines you run (see below).
+  posts, read in your own signed-in browser on machines you run (see below).
 - **Circuit breaker**: something that keeps failing is skipped for a while.
   A rejected API key or exhausted credits switch a provider off until you
   re-enable it, and the console shows what the provider answered.
@@ -67,7 +67,7 @@ meaning.
 4. **访问密钥** (Access keys) — create a key for your agent, or let it sign
    in (below).
 5. **新建抓取器** (New fetcher, on 提供商, optional) — read logged-in pages
-   through your own Chrome (below).
+   through your own browser (below).
 
 Images for `linux/amd64` and `linux/arm64` are published at
 `ghcr.io/fl0w1nd/seekmux`. All state lives in the `./data` volume.
@@ -106,17 +106,19 @@ start with it.
 ## Self-hosted fetchers
 
 Some pages give a crawler nothing but a login wall. A self-hosted fetcher reads
-them in a Chrome where you are signed in, on a machine of yours, through
+them in a browser where you are signed in (Chrome, Edge or another Chromium),
+on a machine of yours, through
 [OpenCLI](https://github.com/jackwener/opencli). For X and Reddit posts it uses
 OpenCLI's site adapters, which return the post as data; other pages are read as
 they render.
 
 1. On **提供商** (Providers), choose **新建抓取器** (New fetcher). It comes
    with one worker and its token.
-2. On the machine with Chrome, install the OpenCLI Browser Bridge extension
+2. On the machine with the browser, install the OpenCLI Browser Bridge extension
    ([Chrome Web Store](https://chromewebstore.google.com/detail/opencli/ildkmabpimmkaediidaifkhjpohdnifk),
    or unpacked from [OpenCLI's releases](https://github.com/jackwener/opencli/releases))
-   in the Chrome profile to read with, and run the worker (Node.js 22.4 or later):
+   in the browser profile to read with, keep that profile open, and run the
+   worker (Node.js 22.4 or later):
 
    ```bash
    npx seekmux --server https://your-host --token <worker token>
@@ -129,24 +131,33 @@ they render.
    the token on that machine (`~/.config/seekmux/worker.json`, readable by
    you alone), so later a bare `npx seekmux` starts it; `--forget` removes
    them.
-3. Once the worker is online, choose the Chrome profile it reads with. This
+3. Once the worker is online, choose the browser profile it reads with. This
    is needed when several profiles are connected and none is OpenCLI's
-   default; otherwise OpenCLI picks one.
+   default; otherwise OpenCLI picks one. With a profile chosen, **自动启动**
+   (auto start) has the worker open it when the worker starts and when a page
+   finds it closed, so the browser need not be kept open.
 4. Switch the fetcher on under **工具 → 网页抓取** (Tools → Fetch), where it is
    listed with the other providers, or choose it in a routing rule, such as the built-in X
    (Twitter) rule, to send it only those pages.
 
-A fetcher can have several workers, on one machine with different Chrome
+A fetcher can have several workers, on one machine with different browser
 profiles or on several machines; to the routes it is still one provider. A
 page goes to the first worker that can take it. A page that cannot be read
 (not signed in, not found, blocked) is not retried on another worker; the
 fetch moves on to the next provider.
 
+Auto start works on macOS and Windows. The worker finds the browser and the
+profile by itself while the extension is connected, and opens only those it
+found on its machine; the gateway sends it a profile's id, never a path or a
+command. The browser opens in the background without a window; on Windows, one
+that does not stay running that way opens minimized. When it cannot be opened,
+the console says why and pages go to the next worker.
+
 ### Searching X
 
-`x_search` runs X's own search in a worker's Chrome. Under **工具 → 社交媒体**
+`x_search` runs X's own search in a worker's browser. Under **工具 → 社交媒体**
 (Tools → Social media), add X, choose the OpenCLI fetcher and the workers
-that search it; their Chrome profiles must be signed in to X. Workers are
+that search it; their browser profiles must be signed in to X. Workers are
 tried in the fetcher's order, the next only when one cannot take the search
 (offline, busy, browser unavailable). Searches share the fetcher's rate limit
 and concurrency with the pages it reads. A worker older than 0.0.4 cannot

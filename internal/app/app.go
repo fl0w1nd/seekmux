@@ -105,7 +105,7 @@ func New(ctx context.Context, st *store.Store) (*App, error) {
 		})
 	}
 	a.background, a.stop = context.WithCancel(context.Background())
-	a.Workers = &worker.Hub{Lookup: a.workerByToken, Addr: ClientAddr}
+	a.Workers = &worker.Hub{Lookup: a.workerByToken, Settings: a.workerSettings, Addr: ClientAddr}
 
 	cfg := config.Default()
 	raw, err := st.Get(ctx, configKey)
@@ -151,6 +151,21 @@ func (a *App) workerByToken(token string) (string, bool) {
 		return "", false
 	}
 	return w.ID, true
+}
+
+// workerSettings returns the settings the worker with the given id is sent.
+// One that is switched off is not to open its browser: it gets no request.
+func (a *App) workerSettings(id string) worker.Settings {
+	if s := a.Snapshot(); s != nil {
+		for _, f := range s.Config.Fetchers {
+			for _, w := range f.Workers {
+				if w.ID == id {
+					return worker.Settings{Profile: w.Profile, AutoStart: w.AutoStart && w.Enabled}
+				}
+			}
+		}
+	}
+	return worker.Settings{}
 }
 
 // Close stops background research and flushes the logs.
@@ -432,7 +447,7 @@ func (a *App) SaveConfig(ctx context.Context, cfg *config.Config) error {
 		a.fetcher.ClearAnswers()
 	} else {
 		// A provider's options change what it returns for the same URL, a
-		// rule changes which provider reads it, and another Chrome profile
+		// rule changes which provider reads it, and another browser profile
 		// may be signed in where the last one was not.
 		a.fetcher.ClearCache()
 	}
@@ -440,7 +455,7 @@ func (a *App) SaveConfig(ctx context.Context, cfg *config.Config) error {
 }
 
 // workerProfiles lists, in the order they are tried, the workers switched on
-// and the Chrome profile each reads with: which profile reads a page
+// and the browser profile each reads with: which profile reads a page
 // changes with any of it.
 func workerProfiles(cfg *config.Config) []string {
 	var out []string

@@ -2,11 +2,12 @@
 // runs the fetches and searches it is handed and reconnects when the
 // connection drops.
 
+import { supported } from "./browsers.ts";
 import { diagnose } from "./diagnose.ts";
-import { Canceled, readState } from "./opencli.ts";
-import { CloseCode, FetchError, PROTOCOL_VERSION, type ServerMessage, type State, type WorkerMessage } from "./protocol.ts";
+import { Canceled, ensureOpen, forgetFailures, readState, settle } from "./opencli.ts";
+import { CloseCode, FetchError, PROTOCOL_VERSION, type ServerMessage, type Settings, type State, type WorkerMessage } from "./protocol.ts";
 import { features, search } from "./search.ts";
-import { read } from "./sites.ts";
+import { read, type ReadOptions } from "./sites.ts";
 
 export interface Options {
   /** The WebSocket URL of the gateway's /worker endpoint. */
@@ -21,6 +22,55 @@ export interface Options {
 
 /** How often the browser's state is checked and sent, which also keeps the connection in use. */
 const STATE_INTERVAL = 30_000;
+
+/** The settings the gateway last sent; undefined until it sent any. */
+let settings: Settings | undefined;
+
+/**
+ * Takes the settings the gateway sent. The first ones of a run open the
+ * profile when they ask for it; from then on a request does, so a browser the
+ * user closes stays closed until it is needed.
+ */
+async function apply(next: Settings, opts: Options): Promise<void> {
+  const first = settings === undefined;
+  settings = next;
+  forgetFailures();
+  if (!first || !next.auto_start) return;
+  try {
+    await settle(next.profile);
+    if (starts(next.profile)) await ensureOpen(next.profile, 60_000, opts.log);
+  } catch (err) {
+    opts.log(err instanceof Error ? err.message : String(err));
+  }
+}
+
+/** Whether the settings have the worker open this profile. */
+function starts(profile: string | undefined): profile is string {
+  return Boolean(profile && settings?.auto_start && settings.profile === profile);
+}
+
+/** How long OpenCLI waits for a profile that closed just before the read; its own 45 seconds would use up the read's time. */
+const CONNECT_TIMEOUT = 5000;
+
+/**
+ * Runs a read with the profile it names, opened first when the settings say
+ * so. A browser without other windows closes the profile shortly after each
+ * read, which can catch the next one: that is run once more.
+ */
+async function withProfile<T>(run: ReadOptions, log: Options["log"], work: (run: ReadOptions) => Promise<T>): Promise<T> {
+  const { profile } = run;
+  if (!starts(profile)) return work(run);
+  const deadline = Date.now() + run.timeoutMs;
+  const left = () => Math.max(deadline - Date.now(), 1000);
+  for (let again = false; ; again = true) {
+    await ensureOpen(profile, left(), log, run.signal);
+    try {
+      return await work({ ...run, timeoutMs: left(), connectTimeoutMs: CONNECT_TIMEOUT });
+    } catch (err) {
+      if (again || !starts(profile) || !(err instanceof FetchError) || err.code !== "browser_unavailable") throw err;
+    }
+  }
+}
 
 /** Turns what the user typed into the URL of the gateway's worker endpoint. */
 export function endpoint(server: string): string {
@@ -62,8 +112,12 @@ export async function run(opts: Options): Promise<never> {
 }
 
 function logState(opts: Options, state: State) {
-  const profiles = state.profiles.map((p) => `${p.alias ?? p.id}${p.connected ? "" : " (closed)"}`).join(", ") || "none";
+  const profiles = state.profiles.map((p) => `${p.name ? `${p.browser} · ${p.name}` : (p.alias ?? p.id)}${p.connected ? "" : " (closed)"}`).join(", ") || "none";
   opts.log(state.ready ? `browser ready · OpenCLI ${state.opencli} · profiles: ${profiles}` : `browser not ready: ${state.problem}`);
+  if (!supported) return;
+  for (const p of state.profiles) {
+    if (p.connected && p.start_problem) opts.log(`profile ${p.name ?? p.alias ?? p.id} cannot be opened automatically: ${p.start_problem}`);
+  }
 }
 
 interface Ended {
@@ -123,6 +177,9 @@ function session(opts: Options, initial: State, setState: (s: State) => void): P
           opts.onWelcome?.();
           opts.log(`connected to ${opts.url} · ${opts.slots} slot${opts.slots > 1 ? "s" : ""}`);
           return;
+        case "settings":
+          await apply(m.settings, opts);
+          return void check();
         case "cancel":
           running.get(m.id)?.abort();
           return;
@@ -142,15 +199,15 @@ function session(opts: Options, initial: State, setState: (s: State) => void): P
       const controller = new AbortController();
       running.set(id, controller);
       const started = Date.now();
-      const run = { timeoutMs: m.timeout_ms, signal: controller.signal, profile: m.profile || undefined };
+      const run: ReadOptions = { timeoutMs: m.timeout_ms, signal: controller.signal, profile: m.profile || undefined };
       opts.log(`→ ${label}${m.type === "fetch" && m.adapter ? " (adapter)" : ""}`);
       try {
         if (m.type === "fetch") {
-          const page = await read(m.url, Boolean(m.adapter), run);
+          const page = await withProfile(run, opts.log, (r) => read(m.url, Boolean(m.adapter), r));
           send({ type: "result", id, page });
           opts.log(`✓ ${label} · ${page.source} · ${page.content.length} chars · ${seconds(started)}`);
         } else {
-          const posts = await search({ site: m.site, query: m.query, sort: m.sort, limit: m.limit }, run);
+          const posts = await withProfile(run, opts.log, (r) => search({ site: m.site, query: m.query, sort: m.sort, limit: m.limit }, r));
           send({ type: "result", id, posts });
           opts.log(`✓ ${label} · ${posts.length} posts · ${seconds(started)}`);
         }

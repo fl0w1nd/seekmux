@@ -11,11 +11,23 @@ export const CloseCode = {
 } as const;
 
 export interface Profile {
-  /** The OpenCLI context id of the Chrome profile. */
+  /** The OpenCLI context id of the browser profile. */
   id: string;
   alias?: string;
+  /** The browser's name and the profile's in it, once found on this machine. */
+  browser?: string;
+  name?: string;
   default?: boolean;
   connected: boolean;
+  /** This worker can open the profile by itself; else start_problem may say why not. */
+  startable?: boolean;
+  start_problem?: string;
+}
+
+/** What the console has the worker do about its browser; internal/worker/protocol.go's Settings. */
+export interface Settings {
+  profile: string;
+  auto_start: boolean;
 }
 
 export interface State {
@@ -75,6 +87,7 @@ export interface WireError {
 
 export type ServerMessage =
   | { type: "welcome" }
+  | { type: "settings"; settings: Settings }
   | { type: "fetch"; id: string; url: string; adapter?: boolean; profile?: string; timeout_ms: number }
   | { type: "search"; id: string; site: string; query: string; sort?: string; limit: number; profile?: string; timeout_ms: number }
   | { type: "cancel"; id: string };

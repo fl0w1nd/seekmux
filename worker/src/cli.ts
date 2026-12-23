@@ -9,7 +9,7 @@ import { endpoint, run } from "./worker.ts";
 
 const version: string = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 
-const usage = `seekmux ${version} — read pages and search X for a SeekMux gateway in your logged-in Chrome
+const usage = `seekmux ${version} — read pages and search X for a SeekMux gateway in your logged-in browser
 
 Usage:
   npx seekmux --server <url> --token <token> [--slots 1]
@@ -29,7 +29,7 @@ Once the gateway accepts them, the server and token are saved to
 ${savedPath()}
 (readable by you alone) and used when they are not given.
 
-Chrome needs the OpenCLI extension (Browser Bridge) installed and enabled:
+The browser (Chrome or another Chromium) needs the OpenCLI extension (Browser Bridge) installed and enabled:
 https://chromewebstore.google.com/detail/opencli/ildkmabpimmkaediidaifkhjpohdnifk
 (without the Chrome Web Store: https://github.com/jackwener/opencli/releases)
 `;

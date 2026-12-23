@@ -5,6 +5,7 @@
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { locate, location, locations, message, obstacle, open } from "./browsers.ts";
 import { FetchError, type ErrorCode, type Profile, type State } from "./protocol.ts";
 
 const main = fileURLToPath(import.meta.resolve("@jackwener/opencli"));
@@ -28,8 +29,10 @@ interface Envelope {
 
 interface RunOptions {
   timeoutMs: number;
+  /** How long OpenCLI waits for the browser to connect, when not its own 45 seconds. */
+  connectTimeoutMs?: number;
   signal?: AbortSignal;
-  /** The Chrome profile, by context id; empty leaves it to OpenCLI. */
+  /** The browser profile, by context id; empty leaves it to OpenCLI. */
   profile?: string;
   /**
    * A built-in command such as doctor or profile list: its failure is taken
@@ -54,10 +57,11 @@ function run(args: string[], opts: RunOptions): Promise<Output> {
       ...process.env,
       // OpenCLI gives up on a browser step after this many seconds.
       OPENCLI_BROWSER_COMMAND_TIMEOUT: String(Math.max(5, Math.floor(opts.timeoutMs / 1000))),
-      // Close the tab a read opened, so tabs do not pile up in the user's Chrome.
+      // Close the tab a read opened, so tabs do not pile up in the user's browser.
       OPENCLI_CLOSE_OWNED_TAB: "1",
     };
     if (opts.profile) env.OPENCLI_PROFILE = opts.profile;
+    if (opts.connectTimeoutMs) env.OPENCLI_BROWSER_CONNECT_TIMEOUT = String(Math.ceil(opts.connectTimeoutMs / 1000));
     const child = spawn(process.execPath, [main, ...args], { env, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
@@ -145,14 +149,14 @@ function failure(out: Output): FetchError {
 export function profileProblem(profiles: Profile[], chosen?: string): FetchError | undefined {
   const connected = profiles.filter((p) => p.connected);
   if (chosen) {
-    if (!profiles.some((p) => p.id === chosen)) return new FetchError("profile_missing", `OpenCLI on the worker does not know the Chrome profile "${chosen}"`);
-    if (!connected.some((p) => p.id === chosen)) return new FetchError("browser_unavailable", `the Chrome profile "${chosen}" is not open on the worker`);
+    if (!profiles.some((p) => p.id === chosen)) return new FetchError("profile_missing", `OpenCLI on the worker does not know the browser profile "${chosen}"`);
+    if (!connected.some((p) => p.id === chosen)) return new FetchError("browser_unavailable", `the browser profile "${chosen}" is not open on the worker`);
     return undefined;
   }
   if (connected.length > 1 && !connected.some((p) => p.default)) {
-    return new FetchError("profile_missing", `${connected.length} Chrome profiles are connected and none is chosen: choose one for OpenCLI in the console`);
+    return new FetchError("profile_missing", `${connected.length} browser profiles are connected and none is chosen: choose one for OpenCLI in the console`);
   }
-  if (connected.length === 0) return new FetchError("browser_unavailable", "no Chrome profile is connected to OpenCLI on the worker");
+  if (connected.length === 0) return new FetchError("browser_unavailable", "no browser profile is connected to OpenCLI on the worker");
   return undefined;
 }
 
@@ -200,30 +204,136 @@ interface Doctor {
 }
 
 interface ProfileList {
-  profiles?: { contextId: string; alias?: string; default?: boolean; connected?: boolean }[];
+  daemonRunning?: boolean;
+  profiles?: ListedProfile[];
 }
 
-/** The Chrome profiles OpenCLI knows: connected ones, and those it has an alias or default for. */
+interface ListedProfile {
+  contextId: string;
+  alias?: string;
+  default?: boolean;
+  connected?: boolean;
+}
+
+async function profileList(): Promise<ProfileList> {
+  return (await json(["profile", "list"], { timeoutMs: 30_000, builtin: true }, false)) as ProfileList;
+}
+
+/**
+ * The browser profiles OpenCLI knows (connected ones, and those it has an
+ * alias or default for), and those seen on this machine before.
+ */
 async function listProfiles(): Promise<Profile[]> {
-  const list = (await json(["profile", "list"], { timeoutMs: 30_000, builtin: true }, false)) as ProfileList;
-  return (list.profiles ?? []).map((p) => ({
-    id: p.contextId,
-    ...(p.alias ? { alias: p.alias } : {}),
-    ...(p.default ? { default: true } : {}),
-    connected: Boolean(p.connected),
-  }));
+  return describe(await profileList());
+}
+
+function describe(list: ProfileList): Profile[] {
+  const listed = list.profiles ?? [];
+  const seen = Object.keys(locations()).filter((id) => !listed.some((p) => p.contextId === id));
+  return [...listed, ...seen.map((contextId): ListedProfile => ({ contextId }))].map((p) => {
+    const at = location(p.contextId);
+    const problem = startProblem(p.contextId);
+    return {
+      id: p.contextId,
+      ...(p.alias ? { alias: p.alias } : {}),
+      ...(at ? { browser: at.browser, name: at.name } : {}),
+      ...(p.default ? { default: true } : {}),
+      connected: Boolean(p.connected),
+      ...(problem ? { start_problem: problem } : { startable: true }),
+    };
+  });
+}
+
+async function isConnected(profile: string): Promise<boolean> {
+  const connected = ((await profileList()).profiles ?? []).some((p) => p.contextId === profile && p.connected);
+  if (connected) failures.delete(profile);
+  return connected;
+}
+
+/** How long opening a profile may take, and how long one that failed is left alone. */
+const OPEN_TIMEOUT = 20_000;
+const OPEN_RETRY = 5 * 60_000;
+
+const opening = new Map<string, Promise<void>>();
+const failures = new Map<string, { at: number; problem: string }>();
+
+/** Why the worker cannot open the profile now; undefined when it can. */
+function startProblem(profile: string): string | undefined {
+  const failure = failures.get(profile);
+  if (failure && Date.now() - failure.at < OPEN_RETRY) return failure.problem;
+  return obstacle(profile);
+}
+
+/** Lets a profile that failed to open be tried again at once. */
+export function forgetFailures(): void {
+  failures.clear();
+}
+
+/** Opens the profile when it is not connected, once for all who ask at the same time. */
+export async function ensureOpen(profile: string, timeoutMs: number, log: (line: string) => void, signal?: AbortSignal): Promise<void> {
+  if (await isConnected(profile)) return;
+  if (signal?.aborted) throw new Canceled("canceled");
+  let started = opening.get(profile);
+  if (!started) {
+    started = openProfile(profile, log).finally(() => opening.delete(profile));
+    opening.set(profile, started);
+  }
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new FetchError("browser_unavailable", "the browser was still being opened when the time was up")), timeoutMs);
+    signal?.addEventListener("abort", () => reject(new Canceled("canceled")), { once: true });
+  });
+  await Promise.race([started, late]).finally(() => clearTimeout(timer));
+}
+
+async function openProfile(profile: string, log: (line: string) => void): Promise<void> {
+  const problem = startProblem(profile);
+  const at = location(profile);
+  if (problem || !at) throw new FetchError("browser_unavailable", `the browser profile "${profile}" is closed and cannot be opened: ${problem}`);
+  const label = `${at.browser} · ${at.name}`;
+  log(`opening ${label}`);
+  let failed: string | undefined;
+  try {
+    if (!(await open(at, () => isConnected(profile), Date.now() + OPEN_TIMEOUT))) {
+      failed = `${label} was opened, but its OpenCLI extension did not connect within ${OPEN_TIMEOUT / 1000}s`;
+    }
+  } catch (err) {
+    failed = `${label} could not be opened: ${message(err)}`;
+  }
+  if (failed) {
+    failures.set(profile, { at: Date.now(), problem: failed });
+    throw new FetchError("browser_unavailable", failed);
+  }
+}
+
+/**
+ * When this worker started OpenCLI's daemon, if it did. An extension that was
+ * running before looks for the daemon every 30 seconds.
+ */
+let daemonStarted: number | undefined;
+
+/** Waits until an extension that is running already had the time to find the daemon. */
+export async function settle(profile: string): Promise<void> {
+  while (daemonStarted && Date.now() - daemonStarted < 35_000) {
+    if (await isConnected(profile)) return;
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
 }
 
 /**
  * Asks OpenCLI whether it reaches a browser, and which profiles it knows.
  *
- * The worker is ready while a Chrome profile is connected. Which profile a
+ * The worker is ready while a browser profile is connected. Which profile a
  * read uses is the gateway's choice, sent with each fetch, so readiness does
  * not follow doctor's verdict: doctor judges by OpenCLI's local default and
  * reports several connected profiles without one as not connected.
  */
 export async function readState(): Promise<State> {
   let doctorProblem: string | undefined;
+  if (daemonStarted === undefined) {
+    const running = await profileList().then((l) => l.daemonRunning, () => false);
+    daemonStarted = running ? 0 : Date.now();
+  }
   try {
     // doctor starts the daemon when it is not running.
     const doctor = (await json(["doctor"], { timeoutMs: 30_000, builtin: true }, false)) as Doctor;
@@ -236,11 +346,15 @@ export async function readState(): Promise<State> {
   let profiles: Profile[] = [];
   let listProblem: string | undefined;
   try {
-    profiles = await listProfiles();
+    const list = await profileList();
+    // Before locate, which may take long: a later failure stays.
+    for (const p of list.profiles ?? []) if (p.connected) failures.delete(p.contextId);
+    await locate((list.profiles ?? []).filter((p) => p.connected).map((p) => p.contextId));
+    profiles = describe(list);
   } catch (err) {
     listProblem = err instanceof Error ? err.message : String(err);
   }
   const ready = profiles.some((p) => p.connected);
-  const problem = ready ? undefined : (doctorProblem ?? listProblem ?? "no Chrome profile is connected to OpenCLI");
+  const problem = ready ? undefined : (doctorProblem ?? listProblem ?? "no browser profile is connected to OpenCLI");
   return { ready, ...(problem ? { problem } : {}), opencli: openCLIVersion, profiles };
 }

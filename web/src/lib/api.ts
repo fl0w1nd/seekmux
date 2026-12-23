@@ -39,8 +39,10 @@ export interface FetcherWorker {
   /** Sent only when set or changed; the server answers with token_hint. */
   token: string;
   token_hint?: string;
-  /** The Chrome profile it reads with, by OpenCLI context id; empty leaves it to OpenCLI. */
+  /** The browser profile it reads with, by OpenCLI context id; empty leaves it to OpenCLI. */
   profile?: string;
+  /** Opens the profile when the worker starts, and when a request finds it closed. */
+  auto_start?: boolean;
 }
 
 /** The software a fetcher's workers run. */
@@ -536,12 +538,18 @@ export interface RouteStatus extends Health {
   concurrency: number;
 }
 
-/** A Chrome profile OpenCLI knows on the worker. */
+/** A browser profile OpenCLI knows on the worker, or the worker saw before. */
 export interface WorkerProfile {
   id: string;
   alias?: string;
+  /** The browser's name and the profile's in it, once the worker found where it is. */
+  browser?: string;
+  name?: string;
   default?: boolean;
   connected: boolean;
+  /** The worker can open it by itself; else start_problem may say why not. */
+  startable?: boolean;
+  start_problem?: string;
 }
 
 /** A worker connected to the gateway. */

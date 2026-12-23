@@ -2,11 +2,12 @@
 // what an agent reads (who, when, what, how it was received, where); the
 // avatars, bios and video posters OpenCLI also returns are left out.
 
+import { supported } from "./browsers.ts";
 import { json } from "./opencli.ts";
 import { FetchError, type Post } from "./protocol.ts";
 
-/** What this worker can search, as announced to the gateway in its hello. */
-export const features = ["x_search"] as const;
+/** What this worker can do beyond reading pages, as announced to the gateway in its hello. */
+export const features: readonly string[] = ["x_search", ...(supported ? ["auto_start"] : [])];
 
 export interface SearchOptions {
   timeoutMs: number;

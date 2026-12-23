@@ -54,7 +54,7 @@ function profileProblem(profiles: WorkerProfile[], chosen: string): { tone: Tone
   const connected = profiles.filter((p) => p.connected);
   if (chosen) {
     if (!profiles.some((p) => p.id === chosen)) return { tone: "err", label: "Profile 不存在", detail: "Worker 上的 OpenCLI 不认识所选 Profile，抓取会交给下一个 Worker。" };
-    if (!connected.some((p) => p.id === chosen)) return { tone: "warn", label: "Profile 未打开", detail: "所选 Profile 的 Chrome 没有打开，抓取会交给下一个 Worker。" };
+    if (!connected.some((p) => p.id === chosen)) return { tone: "warn", label: "Profile 未打开", detail: "所选 Profile 没有打开，抓取会交给下一个 Worker。" };
     return undefined;
   }
   if (connected.length > 1 && !connected.some((p) => p.default))
@@ -62,10 +62,78 @@ function profileProblem(profiles: WorkerProfile[], chosen: string): { tone: Tone
   return undefined;
 }
 
+/** Whether the worker opens its profile by itself when a request finds it closed. */
+export function autoStarts(worker: FetcherWorker, status?: WorkerStatus): boolean {
+  return Boolean(worker.auto_start && status?.state?.profiles.some((p) => p.id === worker.profile && p.startable));
+}
+
+/** The profiles to choose from, named as in their browser once the worker found them. */
+function profileOptions(profiles: WorkerProfile[], chosen: string, connected: boolean) {
+  const title = (p: WorkerProfile) => (p.name ? `${p.browser} · ${p.name}` : (p.alias ?? p.id));
+  // What the user called it in OpenCLI, or its id where the title does not tell it apart.
+  const detail = (p: WorkerProfile) => {
+    const more = (p.name ? p.alias : undefined) ?? (profiles.some((o) => o.id !== p.id && title(o) === title(p)) || (p.alias && !p.name) ? p.id : undefined);
+    return more ? `（${more}）` : "";
+  };
+  return [
+    { value: "", label: "OpenCLI 默认" },
+    ...profiles.map((p) => ({
+      value: p.id,
+      label: `${title(p)}${detail(p)}${p.connected ? "" : " · 未打开"}${p.default ? " · 默认" : ""}`,
+    })),
+    ...(chosen && !profiles.some((p) => p.id === chosen) ? [{ value: chosen, label: `${chosen}${connected ? " · Worker 上不存在" : ""}` }] : []),
+  ];
+}
+
+/** Chooses the profile; the worker can only open a chosen one by itself. */
+function chooseProfile(worker: FetcherWorker, profile: string) {
+  worker.profile = profile || undefined;
+  if (!profile) worker.auto_start = undefined;
+}
+
+/** Why the worker cannot be told to open its profile by itself; undefined when it can. */
+function autoStartObstacle(worker: FetcherWorker, status?: WorkerStatus): string | undefined {
+  if (!status?.connected) return "Worker 连接后可开启";
+  // A worker that knows the feature but does not offer it says so for every profile.
+  if (!status.features?.includes("auto_start") && status.state?.profiles.some((p) => p.start_problem)) return "仅支持 macOS 和 Windows";
+  if (!status.features?.includes("auto_start")) return `Worker ${status.version ?? ""} 不支持，需更新：npx seekmux@latest`;
+  if (!worker.profile) return "先选择一个 Profile";
+  const profile = status.state?.profiles.find((p) => p.id === worker.profile);
+  if (!profile) return "Worker 上不存在所选 Profile";
+  if (!profile.startable) return `Worker 无法打开所选 Profile：${profile.start_problem ?? "未知原因"}`;
+  return undefined;
+}
+
+/** The switch that has the worker open its profile by itself. What is on can always be switched off. */
+function AutoStart({ worker, status, onChange }: { worker: FetcherWorker; status?: WorkerStatus; onChange: (on: boolean) => void }) {
+  const obstacle = autoStartObstacle(worker, status);
+  const on = Boolean(worker.auto_start);
+  const control = <Switch checked={on} disabled={!on && Boolean(obstacle)} onCheckedChange={onChange} aria-label={`${worker.name} 自动启动`} />;
+  if (!obstacle) return control;
+  // What the user has to fix on the worker's machine is said outright, not behind the switch.
+  const failed = Boolean(status?.connected && status.state?.profiles.some((p) => p.id === worker.profile && p.start_problem));
+  if (!on && !failed) {
+    return (
+      <Info trigger={<span className="inline-flex">{control}</span>} label="自动启动不可用">
+        {obstacle}
+      </Info>
+    );
+  }
+  return (
+    <>
+      {control}
+      {status?.connected && <span className={on ? "text-xs text-warn" : "text-xs text-ink-3"}>{obstacle}</span>}
+    </>
+  );
+}
+
+const autoStartInfo = "Worker 启动，或抓取时浏览器未运行，自动打开所选 Profile";
+
 /** Whether a worker takes fetches now, in a few words. */
 function workerState(worker: FetcherWorker, status?: WorkerStatus): { tone: Tone; label: string; usable: boolean } {
   if (!worker.enabled) return { tone: "neutral", label: "已停用", usable: false };
   if (!status?.connected) return { tone: "warn", label: "离线", usable: false };
+  if (autoStarts(worker, status)) return { tone: "ok", label: "在线", usable: true };
   if (!status.state?.ready) return { tone: "warn", label: "浏览器未就绪", usable: false };
   const problem = profileProblem(status.state.profiles, worker.profile ?? "");
   if (problem) return { ...problem, usable: false };
@@ -141,7 +209,7 @@ export function CreateFetcherDialog({ open, onClose, onCreate }: { open: boolean
                   {t.name}
                 </span>
               }
-              detail={t.id === "opencli" ? "通过 OpenCLI 扩展驱动 Chrome" : undefined}
+              detail={t.id === "opencli" ? "通过 OpenCLI 扩展驱动浏览器" : undefined}
             />
           ))}
         </ChoiceList>
@@ -362,7 +430,7 @@ export function FetcherDetail({
           status={status?.workers[fetcher.workers[guideIndex].id]}
           token={fetcher.workers[guideIndex].token || current(fetcher.workers[guideIndex], fresh[fetcher.workers[guideIndex].id])}
           used={used}
-          setProfile={(profile) => set((f) => (f.workers[guideIndex].profile = profile))}
+          change={(edit) => set((f) => edit(f.workers[guideIndex]))}
           regenerate={() => regenerate(guideIndex)}
           onClose={() => {
             setGuide(undefined);
@@ -405,7 +473,8 @@ function WorkerItem({
   const connected = status?.connected ? status : undefined;
   const profiles = connected?.state?.profiles ?? [];
   const chosen = worker.profile ?? "";
-  const problem = connected?.state?.ready ? profileProblem(profiles, chosen) : undefined;
+  const starts = autoStarts(worker, connected);
+  const problem = connected?.state?.ready && !starts ? profileProblem(profiles, chosen) : undefined;
   const command = workerCommand(config, token);
   const row = reorder.row(index);
   const dragged = reorder.dragging === index;
@@ -487,22 +556,23 @@ function WorkerItem({
         <div className="flex max-w-xs min-w-0 flex-col gap-1.5">
           <Select
             value={chosen}
-            onChange={(profile) => set((w) => (w.profile = profile || undefined))}
-            aria-label={`${worker.name} 的 Chrome Profile`}
-            options={[
-              { value: "", label: "OpenCLI 默认" },
-              ...profiles.map((p) => ({
-                value: p.id,
-                label: `${p.alias ? `${p.alias}（${p.id}）` : p.id}${p.connected ? "" : " · 未打开"}${p.default ? " · 默认" : ""}`,
-              })),
-              ...(chosen && !profiles.some((p) => p.id === chosen) ? [{ value: chosen, label: `${chosen}${connected ? " · Worker 上不存在" : ""}` }] : []),
-            ]}
+            onChange={(profile) => set((w) => chooseProfile(w, profile))}
+            aria-label={`${worker.name} 的浏览器 Profile`}
+            options={profileOptions(profiles, chosen, Boolean(connected))}
           />
           {problem ? (
             <span className={problem.tone === "err" ? "text-xs text-err" : "text-xs text-warn"}>{problem.detail}</span>
-          ) : connected && !connected.state?.ready ? (
+          ) : connected && !connected.state?.ready && !starts ? (
             <span className="text-xs text-warn">浏览器未就绪：{connected.state?.problem ?? "未知原因"}</span>
           ) : null}
+        </div>
+
+        <span className="flex items-center gap-1 self-center text-sm text-ink">
+          自动启动
+          <Info>{autoStartInfo}</Info>
+        </span>
+        <div className="flex min-h-8 min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+          <AutoStart worker={worker} status={status} onChange={(on) => set((w) => (w.auto_start = on || undefined))} />
         </div>
       </div>
     </li>
@@ -531,7 +601,7 @@ function SetupGuide({
   status,
   token,
   used,
-  setProfile,
+  change,
   regenerate,
   onClose,
 }: {
@@ -539,16 +609,17 @@ function SetupGuide({
   status?: WorkerStatus;
   token?: string;
   used: boolean;
-  setProfile: (profile: string | undefined) => void;
+  change: (edit: (w: FetcherWorker) => void) => void;
   regenerate: () => void;
   onClose: () => void;
 }) {
   const { config } = useConfig();
   const connected = status?.connected ? status : undefined;
-  const ready = Boolean(connected?.state?.ready);
+  const starts = autoStarts(worker, connected);
+  const ready = Boolean(connected?.state?.ready) || starts;
   const profiles = connected?.state?.profiles ?? [];
   const chosen = worker.profile ?? "";
-  const problem = ready ? profileProblem(profiles, chosen) : undefined;
+  const problem = ready && !starts ? profileProblem(profiles, chosen) : undefined;
   const usable = workerState(worker, status).usable;
 
   const extension: StepState = ready ? doneStep() : connected ? { tone: "err", label: "未连接" } : unchecked;
@@ -558,10 +629,10 @@ function SetupGuide({
   const use: StepState = used ? doneStep("已使用") : { tone: "neutral", label: "未使用" };
 
   return (
-    <Drawer open onOpenChange={(open) => !open && onClose()} title={`安装指南 · ${worker.name}`} description="以下步骤在运行 Chrome 的电脑上完成" width="w-[min(36rem,100vw)]">
+    <Drawer open onOpenChange={(open) => !open && onClose()} title={`安装指南 · ${worker.name}`} description="以下步骤在运行浏览器的电脑上完成" width="w-[min(36rem,100vw)]">
       <ol className="flex flex-col">
         <Step n={1} title="安装 OpenCLI 浏览器扩展" state={extension}>
-          <p>装进要使用其登录状态的 Chrome Profile，之后保持 Chrome 打开。支持 Chrome 与 Chromium。</p>
+          <p>装进要使用其登录状态的浏览器 Profile，并保持该 Profile 打开。支持 Chrome、Edge 等 Chromium 内核的浏览器。</p>
           <div>
             <a href={extensionStore} target="_blank" rel="noreferrer" className="press inline-flex h-8 items-center gap-1.5 rounded-ctl bg-fill px-3 text-sm text-ink hover:bg-fill-strong">
               Chrome 应用商店 <ExternalLink className="size-3.5" />
@@ -583,7 +654,7 @@ function SetupGuide({
               <li>点「加载已解压的扩展程序」，选择解压出的文件夹</li>
             </ol>
           </details>
-          {connected && !ready && <p className="text-err">{connected.state?.problem ?? "Chrome 未连接到 OpenCLI"}。确认 Chrome 已打开、扩展已启用。</p>}
+          {connected && !ready && <p className="text-err">{connected.state?.problem ?? "浏览器未连接到 OpenCLI"}。确认浏览器已打开、扩展已启用。</p>}
         </Step>
 
         <Step n={2} title="安装 Node.js" state={node}>
@@ -626,25 +697,26 @@ function SetupGuide({
           )}
         </Step>
 
-        <Step n={4} title="选择 Chrome Profile" state={profile}>
-          {!ready ? (
-            <p>Chrome 连接后显示可用的 Profile。</p>
+        <Step n={4} title="选择浏览器 Profile" state={profile}>
+          {!ready && profiles.length === 0 ? (
+            <p>浏览器连接后显示可用的 Profile。</p>
           ) : (
             <>
               <p>读取页面时使用所选 Profile 的登录状态。只打开了一个 Profile 时可保持默认。</p>
               <Select
                 value={chosen}
-                onChange={(profile) => setProfile(profile || undefined)}
-                aria-label={`${worker.name} 的 Chrome Profile`}
-                options={[
-              { value: "", label: "OpenCLI 默认" },
-              ...profiles.map((p) => ({
-                value: p.id,
-                label: `${p.alias ? `${p.alias}（${p.id}）` : p.id}${p.connected ? "" : " · 未打开"}${p.default ? " · 默认" : ""}`,
-              })),
-                ]}
+                onChange={(profile) => change((w) => chooseProfile(w, profile))}
+                aria-label={`${worker.name} 的浏览器 Profile`}
+                options={profileOptions(profiles, chosen, Boolean(connected))}
               />
               {problem && <p className={problem.tone === "err" ? "text-err" : "text-warn"}>{problem.detail}</p>}
+              <div className="flex min-h-8 flex-wrap items-center gap-x-3 gap-y-1">
+                <span className="flex items-center gap-1 text-sm text-ink">
+                  自动启动
+                  <Info>{autoStartInfo}</Info>
+                </span>
+                <AutoStart worker={worker} status={status} onChange={(on) => change((w) => (w.auto_start = on || undefined))} />
+              </div>
             </>
           )}
         </Step>

@@ -7,6 +7,7 @@ import { useConfig } from "../lib/config";
 import { BrandIcon } from "../ui/brand";
 import { Dialog, useConfirm } from "../ui/overlays";
 import { Button, Choice, ChoiceList, ChoiceStatus, Empty, Field, Info, NumberInput, Panel, Row, Select, State, Switch, type Tone } from "../ui/primitives";
+import { autoStarts } from "./Fetchers";
 
 type GatewayStatus = Awaited<ReturnType<typeof api.status>>;
 
@@ -20,7 +21,7 @@ function workerFit(worker: FetcherWorker, platform: SocialPlatform, status?: Wor
   }
   if (!worker.enabled) return { tone: "neutral", label: "已停用" };
   if (!status?.connected) return { tone: "warn", label: "离线" };
-  if (!status.state?.ready) return { tone: "warn", label: "浏览器未就绪" };
+  if (!status.state?.ready && !autoStarts(worker, status)) return { tone: "warn", label: "浏览器未就绪" };
   return { tone: "ok", label: "在线" };
 }
 
@@ -314,7 +315,7 @@ function AddSourceDialog({
         {platform && fetcher && usable.length === 0 && (
           <p className="flex items-center gap-1 text-xs text-ink-3">
             至少选择一个 Worker
-            <Info label="Worker 说明">搜索 {platform.name} 需要 seekmux Worker {platform.min_worker} 或更高版本，且 Chrome Profile 已登录该平台</Info>
+            <Info label="Worker 说明">搜索 {platform.name} 需要 seekmux Worker {platform.min_worker} 或更高版本，且浏览器 Profile 已登录该平台</Info>
           </p>
         )}
       </div>

@@ -8,8 +8,9 @@
 import { json, text } from "./opencli.ts";
 import { FetchError, type Page } from "./protocol.ts";
 
-interface ReadOptions {
+export interface ReadOptions {
   timeoutMs: number;
+  connectTimeoutMs?: number;
   signal?: AbortSignal;
   profile?: string;
 }

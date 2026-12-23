@@ -43,6 +43,9 @@ type Hub struct {
 	// Lookup returns the id of the worker a token belongs to; false refuses
 	// the token.
 	Lookup func(token string) (id string, ok bool)
+	// Settings returns the settings of the worker with the given id; nil
+	// leaves every worker without any.
+	Settings func(id string) Settings
 	// Addr returns where a request came from.
 	Addr func(*http.Request) string
 
@@ -68,6 +71,11 @@ type session struct {
 	mu      sync.Mutex
 	state   State
 	pending map[string]chan *Message
+
+	// settingsMu orders the settings sent, so the worker ends up with the
+	// latest; sent is what it has.
+	settingsMu sync.Mutex
+	sent       *Settings
 }
 
 // Request is a page to read through the worker.
@@ -108,15 +116,23 @@ func (h *Hub) sessions() []*session {
 }
 
 // Online reports whether the worker is connected and its browser is
-// reachable.
+// reachable, or opened by the worker when a request needs it.
 func (h *Hub) Online(id string) bool {
 	s := h.session(id)
 	if s == nil {
 		return false
 	}
+	set := h.settings(id)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.state.Ready
+	return s.state.Ready || s.state.Starts(set.Profile, set)
+}
+
+func (h *Hub) settings(id string) Settings {
+	if h.Settings == nil {
+		return Settings{}
+	}
+	return h.Settings(id)
 }
 
 // Status describes the connected workers, by id.
@@ -142,17 +158,36 @@ func (h *Hub) Close() {
 	}
 }
 
-// Recheck drops each connected worker whose token no longer belongs to it:
-// a changed token, or a removed worker, loses its access at once, not at its
-// next reconnect.
+// Recheck applies a changed configuration to the connected workers. One
+// whose token no longer belongs to it (a changed token, a removed worker)
+// loses its access at once, not at its next reconnect; the others are sent
+// their settings when those changed.
 func (h *Hub) Recheck() {
 	for _, s := range h.sessions() {
 		if id, ok := h.lookup(s.token); ok && id == s.id {
+			// Saving the configuration does not wait for a slow worker.
+			go h.sendSettings(s)
 			continue
 		}
 		slog.Info("worker dropped: its token was changed or it was removed", "worker", s.id, "addr", s.addr)
 		// Close waits for the worker's answer; saving the configuration does not.
 		go s.ws.Close(CloseUnauthorized, "the worker token was changed, or the worker was removed")
+	}
+}
+
+// sendSettings sends the worker its settings when it does not have them yet.
+func (h *Hub) sendSettings(s *session) {
+	if !slices.Contains(s.features, FeatureAutoStart) {
+		return
+	}
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
+	set := h.settings(s.id)
+	if s.sent != nil && *s.sent == set {
+		return
+	}
+	if err := s.send(&Message{Type: TypeSettings, Settings: &set}); err == nil {
+		s.sent = &set
 	}
 }
 
@@ -205,8 +240,9 @@ func (h *Hub) Search(ctx context.Context, id string, req SearchRequest) ([]Post,
 }
 
 // ask sends the worker a request that fill describes and waits for its
-// result. The worker must be connected, reach its browser and profile,
-// have a free slot and, when feature is set, have announced it.
+// result. The worker must be connected, reach its browser and profile or
+// open them by itself, have a free slot and, when feature is set, have
+// announced it.
 func (h *Hub) ask(ctx context.Context, id, profile, feature string, fill func(*Message)) (*Message, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -217,14 +253,16 @@ func (h *Hub) ask(ctx context.Context, id, profile, feature string, fill func(*M
 	}
 	rid := strconv.FormatUint(h.seq.Add(1), 36)
 	reply := make(chan *Message, 1)
+	set := h.settings(id)
 	s.mu.Lock()
+	starts := s.state.Starts(profile, set)
 	var refused *Error
 	switch {
 	case feature != "" && !slices.Contains(s.features, feature):
 		refused = &Error{Code: CodeOutdated, Message: fmt.Sprintf("the worker (version %s) cannot do %s: update it with npx seekmux@latest", cmp.Or(s.version, "unknown"), feature)}
-	case !s.state.Ready:
+	case !s.state.Ready && !starts:
 		refused = &Error{Code: CodeBrowserUnavailable, Message: cmp.Or(s.state.Problem, "the worker's browser is not reachable")}
-	case s.state.Route(profile) != nil:
+	case !starts && s.state.Route(profile) != nil:
 		// Refused by the profiles the worker reported, not by what OpenCLI's
 		// message says once it fails.
 		refused = s.state.Route(profile)
@@ -250,6 +288,8 @@ func (h *Hub) ask(ctx context.Context, id, profile, feature string, fill func(*M
 	}
 	m := &Message{ID: rid, Profile: profile, TimeoutMs: timeout.Milliseconds()}
 	fill(m)
+	// A request accepted under settings the worker does not have yet must not overtake them.
+	h.sendSettings(s)
 	if err := s.send(m); err != nil {
 		return nil, ErrDisconnected
 	}
