@@ -52,6 +52,11 @@ func Handler(a *app.App, version string) http.Handler {
 			challenge += `, resource_metadata="` + snap.PublicURL(r) + oauth.ResourceMetadataPath + `"`
 		}
 		key, ok, err := a.Store.LookupAPIKey(r.Context(), secret)
+		if ok && key.Expired() {
+			w.Header().Set("WWW-Authenticate", challenge+`, error="invalid_token"`)
+			http.Error(w, "the API key has expired", http.StatusUnauthorized)
+			return
+		}
 		if err == nil && !ok && !snap.Config.OAuth.Disabled {
 			key, ok, err = a.Store.LookupAccessToken(r.Context(), secret)
 		}
@@ -67,11 +72,6 @@ func Handler(a *app.App, version string) http.Handler {
 			}
 			w.Header().Set("WWW-Authenticate", challenge)
 			http.Error(w, "missing or invalid API key or access token", http.StatusUnauthorized)
-			return
-		}
-		if key.Expired() {
-			w.Header().Set("WWW-Authenticate", challenge+`, error="invalid_token"`)
-			http.Error(w, "the API key has expired", http.StatusUnauthorized)
 			return
 		}
 		if time.Since(time.UnixMilli(key.LastUsedAt)) > time.Minute {

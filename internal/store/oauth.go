@@ -102,8 +102,7 @@ func (s *Store) IssueOAuthTokens(ctx context.Context, client string, key int64, 
 }
 
 // LookupAccessToken returns the key an access token calls with, unless the
-// token has expired or the key is revoked. The caller turns away a key that
-// has expired.
+// token has expired or the key is revoked.
 func (s *Store) LookupAccessToken(ctx context.Context, token string) (APIKey, bool, error) {
 	if !strings.HasPrefix(token, AccessTokenPrefix) {
 		return APIKey{}, false, nil

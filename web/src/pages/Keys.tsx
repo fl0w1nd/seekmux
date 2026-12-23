@@ -362,30 +362,32 @@ function KeyDialog({
         <Field label="调用限流" info="该密钥所有工具调用合计">
           <RateLimitInput value={rateLimit} onChange={setRateLimit} fallback="60/m" />
         </Field>
-        <Field label="有效期">
-          {expiresAt ? (
-            <div className="flex items-center gap-1.5">
-              <Input
-                mono
-                type="datetime-local"
-                className="w-56"
-                aria-label="到期时间"
-                value={dateTime(expiresAt).slice(0, 16).replace(" ", "T")}
-                onChange={(e) => e.target.value && setExpiresAt(new Date(e.target.value).getTime())}
-              />
-              <Button size="sm" variant="ghost" onClick={() => setExpiresAt(0)}>
-                永不过期
-              </Button>
-            </div>
-          ) : (
-            <div className="flex items-center gap-2">
-              <span className="text-xs text-ink-3">永不过期</span>
-              <Button size="sm" onClick={() => setExpiresAt(Date.now() + 30 * 86_400_000)}>
-                设置有效期
-              </Button>
-            </div>
-          )}
-        </Field>
+        {!initial?.oauth_client && (
+          <Field label="有效期">
+            {expiresAt ? (
+              <div className="flex items-center gap-1.5">
+                <Input
+                  mono
+                  type="datetime-local"
+                  className="w-56"
+                  aria-label="到期时间"
+                  value={dateTime(expiresAt).slice(0, 16).replace(" ", "T")}
+                  onChange={(e) => e.target.value && setExpiresAt(new Date(e.target.value).getTime())}
+                />
+                <Button size="sm" variant="ghost" onClick={() => setExpiresAt(0)}>
+                  永不过期
+                </Button>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-ink-3">永不过期</span>
+                <Button size="sm" onClick={() => setExpiresAt(Date.now() + 30 * 86_400_000)}>
+                  设置有效期
+                </Button>
+              </div>
+            )}
+          </Field>
+        )}
 
         <div className="rounded-ctl border border-line [&>*:first-child]:border-t-0">
           <Section

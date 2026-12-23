@@ -221,6 +221,17 @@ func TestAClientSignsInAndCallsWithItsTokens(t *testing.T) {
 		t.Fatalf("keys after the second approval = %+v", keys)
 	}
 
+	// An expiry bounds a secret someone holds; the client's tokens have their own.
+	if err := g.app.Store.UpdateAPIKey(ctx, keys[0].ID, store.KeySpec{Name: keys[0].Name, Scopes: keys[0].Scopes, ExpiresAt: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if names, challenged := g.tools(renewed["access_token"].(string)); names == nil {
+		t.Fatalf("tools past the key's expiry = %v %q", names, challenged)
+	}
+	if status, renewed = g.token(url.Values{"grant_type": {"refresh_token"}, "client_id": {id}, "refresh_token": {renewed["refresh_token"].(string)}}); status != http.StatusOK {
+		t.Fatalf("refresh past the key's expiry = %d %v", status, renewed)
+	}
+
 	// Revoking the key signs the client out for good.
 	if err := g.app.Store.RevokeAPIKey(ctx, keys[0].ID); err != nil {
 		t.Fatal(err)

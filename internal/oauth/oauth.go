@@ -529,7 +529,7 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusInternalServerError, "server_error", "the token could not be read")
 			return
 		}
-		if !ok || key.Expired() {
+		if !ok {
 			fail(w, http.StatusBadRequest, "invalid_grant", "the refresh token is unknown, expired or revoked; sign in again")
 			return
 		}
