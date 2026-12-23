@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -336,7 +337,7 @@ func Run(ctx context.Context, cfg config.Research, model *llm.Model, tools Tools
 		}
 		if key := pageKey(args.URL); out.Error == "" {
 			mu.Lock()
-			if !known[key] {
+			if !slices.ContainsFunc(pages, func(read string) bool { return pageKey(read) == key }) {
 				pages = append(pages, args.URL)
 			}
 			known[key] = true

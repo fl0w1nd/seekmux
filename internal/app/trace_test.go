@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -591,5 +592,54 @@ func TestAnAnswerBelongsToTheTextItWasMadeFrom(t *testing.T) {
 		if err != nil || out.Engine != step.engine || out.Answer != step.answer || asked.Load() != step.asked {
 			t.Fatalf("%s: result=%+v err=%v, model asked %d times, want %q after %d", step.engine, out, err, asked.Load(), step.answer, step.asked)
 		}
+	}
+}
+
+func TestAPageFoundByDevSearchCountsAsReadOnceOpened(t *testing.T) {
+	const found, other = "https://github.com/a/b/pull/1", "https://example.test/doc"
+	var rounds atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/chat/completions"):
+			calls := [][2]string{
+				{"dev_search", `{"query":"bug"}`},
+				{"fetch", `{"url":"` + found + `"}`},
+				// The same page under its other address.
+				{"fetch", `{"url":"https://github.com/a/b/issues/1"}`},
+				{"fetch", `{"url":"` + other + `"}`},
+			}
+			round := int(rounds.Add(1))
+			if round > len(calls) {
+				writeModel(w, "Fixed in "+found+", see https://github.com/a/b/issues/2")
+				return
+			}
+			call, _ := json.Marshal(map[string]any{"id": "fake", "choices": []any{map[string]any{"index": 0, "finish_reason": "tool_calls", "delta": map[string]any{"role": "assistant", "tool_calls": []any{
+				map[string]any{"index": 0, "id": fmt.Sprint("c", round), "type": "function", "function": map[string]any{"name": calls[round-1][0], "arguments": calls[round-1][1]}},
+			}}}}})
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", call)
+		case strings.Contains(r.URL.Path, "/search/developer"):
+			fmt.Fprint(w, `{"results":[{"url":"`+found+`","type":"pull_request","passages":[{"text":"p"}]},{"url":"https://github.com/a/b/issues/2","type":"issue","passages":[{"text":"p"}]}]}`)
+		default:
+			fmt.Fprint(w, `{"data":{"content":"Fake page"}}`)
+		}
+	}))
+	defer server.Close()
+	a := traceApp(t)
+	cfg := fakeModelConfig(a, server.URL)
+	cfg.Research.Enabled, cfg.Research.Model, cfg.Research.Reading = true, "extract_test", config.ReadingRaw
+	cfg.DevSearch.Routes = []config.Route{{Provider: "firecrawl", Enabled: true}}
+	cfg.Providers["firecrawl"].BaseURL, cfg.Providers["firecrawl"].APIKey = server.URL, "fake"
+	a.install(cfg)
+	result, err := a.Research(context.Background(), Caller{Source: SourceMCP}, research.Request{Question: "Where was it fixed?"}, Override{}, nil)
+	if err != nil || result.DevSearches != 1 || result.Fetches != 3 {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	if !slices.Equal(result.Read, []string{found, other}) {
+		t.Errorf("read = %v", result.Read)
+	}
+	// A cited page of which only a passage was seen is neither read nor unread.
+	if len(result.Unread) != 0 {
+		t.Errorf("unread = %v", result.Unread)
 	}
 }
