@@ -3,6 +3,7 @@ package fetch
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -370,8 +371,10 @@ func (s *Service) answer(ctx context.Context, rt Runtime, page Page, args Args, 
 	end := weightedSliceEnd(content, offset, cfg.MaxInputLength)
 	excerpt := offset > 0 || end < len(content)
 
-	keyData, _ := json.Marshal([]any{args.URL, offset, end, args.Prompt, cfg.Models, cfg.SystemPrompt, cfg.MaxOutputTokens})
-	key := string(keyData)
+	question := pageQuestion(page, args, offset, end, excerpt)
+	keyData, _ := json.Marshal([]any{question, cfg.Models, cfg.SystemPrompt, cfg.MaxOutputTokens})
+	sum := sha256.Sum256(keyData)
+	key := string(sum[:])
 	chat, cached := s.answers.Get(key)
 	cacheAttrs := map[string]any{"hit": cached}
 	cacheStatus := "ok"
@@ -419,7 +422,7 @@ func (s *Service) answer(ctx context.Context, rt Runtime, page Page, args Args, 
 		}
 		perModel := time.Duration(max(options.MaxRetries, 1))*options.FirstChunkTimeout + options.TotalTimeout
 		var err error
-		chat, _, err = core.RunFallback(ctx, s.limits, chain, pageQuestion(page, args, offset, end, excerpt), core.RunOptions{
+		chat, _, err = core.RunFallback(ctx, s.limits, chain, question, core.RunOptions{
 			Timeout:  time.Duration(len(chain))*perModel + 5*time.Second,
 			Kind:     "llm",
 			Strategy: core.StrategyFallback,

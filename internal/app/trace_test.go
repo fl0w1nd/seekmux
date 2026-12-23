@@ -556,3 +556,40 @@ func TestExtractionSessionAcrossRetries(t *testing.T) {
 		t.Fatalf("sessions: first=%q retry=%q fallback=%q next=%q", first, retry, fallback, next)
 	}
 }
+
+func TestAnAnswerBelongsToTheTextItWasMadeFrom(t *testing.T) {
+	var asked atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/chat/completions"):
+			asked.Add(1)
+			_, version, _ := strings.Cut(string(body), "The version is ")
+			writeModel(w, version[:5])
+		case strings.HasPrefix(r.URL.Path, "/exa"):
+			fmt.Fprint(w, `{"results":[{"text":"The version is 1.2.4"}]}`)
+		default:
+			fmt.Fprint(w, `{"data":{"content":"The version is 1.2.3"}}`)
+		}
+	}))
+	defer server.Close()
+	a := traceApp(t)
+	cfg := fakeModelConfig(a, server.URL)
+	cfg.Providers["exa"].BaseURL, cfg.Providers["exa"].APIKey = server.URL+"/exa", "fake"
+	cfg.Fetch.Routes = append(cfg.Fetch.Routes, config.Route{Provider: "exa", Enabled: true})
+	a.install(cfg)
+	for _, step := range []struct {
+		engine, answer string
+		asked          int32
+	}{
+		{"jina", "1.2.3", 1},
+		{"exa", "1.2.4", 2},
+		// Read anew, but the text is the one already answered from.
+		{"jina", "1.2.3", 2},
+	} {
+		out, err := a.Fetch(context.Background(), Caller{Source: SourceMCP}, fetch.Args{URL: "https://example.test/v", Prompt: "Which version?", Engine: step.engine}, Override{})
+		if err != nil || out.Engine != step.engine || out.Answer != step.answer || asked.Load() != step.asked {
+			t.Fatalf("%s: result=%+v err=%v, model asked %d times, want %q after %d", step.engine, out, err, asked.Load(), step.answer, step.asked)
+		}
+	}
+}
