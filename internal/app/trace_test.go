@@ -287,9 +287,13 @@ func TestResearchTraceNestsToolsAndStreamsSteps(t *testing.T) {
 	for _, limited := range []bool{false, true} {
 		t.Run(fmt.Sprintf("wrap_up=%v", limited), func(t *testing.T) {
 			var rounds atomic.Int32
+			trace := core.NewTrace()
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
 				case strings.HasSuffix(r.URL.Path, "/chat/completions"):
+					if got := r.Header.Get("X-Session-Id"); got != trace.CallID {
+						t.Errorf("research session = %q, want %q", got, trace.CallID)
+					}
 					if rounds.Add(1) > 1 {
 						writeModel(w, "Final report: https://example.test/page")
 						return
@@ -333,7 +337,6 @@ func TestResearchTraceNestsToolsAndStreamsSteps(t *testing.T) {
 			cfg.Providers["firecrawl"].BaseURL = server.URL
 			cfg.Providers["firecrawl"].APIKey = "fake"
 			a.install(cfg)
-			trace := core.NewTrace()
 			events, stop := trace.Subscribe(256)
 			defer stop()
 			var progress []research.Event
@@ -515,10 +518,12 @@ func TestFailedCallResults(t *testing.T) {
 	}
 }
 
-func TestExtractionRetriesFirstChunkTimeout(t *testing.T) {
+func TestExtractionSessionAcrossRetries(t *testing.T) {
 	var attempts atomic.Int32
+	ids := make(chan string, 4)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.Copy(io.Discard, r.Body)
+		ids <- r.Header.Get("X-Session-Id")
 		if attempts.Add(1) == 1 {
 			<-r.Context().Done()
 			return
@@ -528,15 +533,26 @@ func TestExtractionRetriesFirstChunkTimeout(t *testing.T) {
 	defer server.Close()
 	cfg := fakeModelConfig(traceApp(t), server.URL)
 	ctx := core.WithTrace(t.Context(), core.NewTrace())
-	m, err := llm.NewModel(ctx, cfg, "extract_test", server.Client())
-	if err != nil {
-		t.Fatal(err)
+	run := func(name, session string) {
+		t.Helper()
+		cfg.LLM.Providers[0].Models[0].Name = name
+		m, err := llm.NewModel(ctx, cfg, "extract_test", server.Client())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = m.Chat(ctx, "extract", "same input", llm.ChatOptions{SessionID: session, FirstChunkTimeout: 500 * time.Millisecond, TotalTimeout: 2 * time.Second, MaxRetries: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
-	_, err = m.Chat(ctx, "extract", "same input", llm.ChatOptions{FirstChunkTimeout: 500 * time.Millisecond, TotalTimeout: 2 * time.Second, MaxRetries: 2})
-	if err != nil {
-		t.Fatal(err)
+	run("model-a", "extraction-a")
+	run("model-b", "extraction-a")
+	run("model-b", "")
+	if len(ids) != 4 {
+		t.Fatalf("got %d requests, want 4", len(ids))
 	}
-	if attempts.Load() != 2 {
-		t.Fatalf("got %d attempts, want 2", attempts.Load())
+	first, retry, fallback, next := <-ids, <-ids, <-ids, <-ids
+	if first != "extraction-a" || retry != first || fallback != first || next == "" || next == first {
+		t.Fatalf("sessions: first=%q retry=%q fallback=%q next=%q", first, retry, fallback, next)
 	}
 }

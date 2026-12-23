@@ -382,7 +382,12 @@ func Run(ctx context.Context, cfg config.Research, model *llm.Model, tools Tools
 	agent := fantasy.NewAgent(model.Language, fantasy.WithSystemPrompt(system), fantasy.WithTools(offered...))
 
 	done := trace.Begin("llm", model.Label, "")
+	var sessionID string
+	if trace != nil {
+		sessionID = trace.CallID
+	}
 	out, err := agent.Stream(ctx, fantasy.AgentStreamCall{
+		Headers:         llm.SessionHeaders(sessionID),
 		Prompt:          req.prompt(),
 		ProviderOptions: model.Options,
 		MaxOutputTokens: model.MaxOutputTokens,

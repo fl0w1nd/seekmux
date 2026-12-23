@@ -5,6 +5,7 @@ package llm
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"maps"
@@ -42,6 +43,15 @@ type Model struct {
 // their own: that API requires one, and the runtime's fallback of 4096 would
 // cut a research report short.
 const anthropicMaxOutput int64 = 32000
+
+// SessionHeaders identifies one logical conversation across retries and tool calls.
+// A standalone extraction starts its own session, even within a research trace.
+func SessionHeaders(id string) map[string]string {
+	if id == "" {
+		id = rand.Text()
+	}
+	return map[string]string{"X-Session-Id": id}
+}
 
 // LimitKey identifies a model's rate and concurrency limits.
 func LimitKey(id string) string { return "llm:" + id }
@@ -198,6 +208,8 @@ type ChatResult struct {
 }
 
 type ChatOptions struct {
+	// SessionID is shared by all fallback models for one extraction.
+	SessionID string
 	// FirstChunkTimeout bounds the wait for the stream to start; a stream that
 	// does not start is retried up to MaxRetries times in total.
 	FirstChunkTimeout time.Duration
@@ -214,6 +226,7 @@ func (m *Model) Chat(ctx context.Context, system, user string, opt ChatOptions) 
 	trace := core.TraceFrom(ctx)
 	agent := fantasy.NewAgent(m.Language, fantasy.WithSystemPrompt(system))
 	noRetries := 0
+	headers := SessionHeaders(opt.SessionID)
 
 	for attempt := 0; attempt < max(opt.MaxRetries, 1); attempt++ {
 		attrs := maps.Clone(m.Attrs)
@@ -244,6 +257,7 @@ func (m *Model) Chat(ctx context.Context, system, user string, opt ChatOptions) 
 		done := func(err error) { record(err); closeSpan(err) }
 		result, err := agent.Stream(runCtx, fantasy.AgentStreamCall{
 			Prompt:          user,
+			Headers:         headers,
 			ProviderOptions: m.Options,
 			MaxOutputTokens: m.outputLimit(opt.MaxOutputTokens),
 			MaxRetries:      &noRetries,

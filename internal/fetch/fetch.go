@@ -2,6 +2,7 @@ package fetch
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -392,6 +393,7 @@ func (s *Service) answer(ctx context.Context, rt Runtime, page Page, args Args, 
 		}
 		system += copyInstructions
 		options := llm.ChatOptions{
+			SessionID:         rand.Text(),
 			FirstChunkTimeout: time.Duration(cfg.FirstChunkTimeoutMs) * time.Millisecond,
 			TotalTimeout:      time.Duration(cfg.StreamTotalTimeoutMs) * time.Millisecond,
 			MaxRetries:        cfg.MaxRetries,
