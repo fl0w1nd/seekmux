@@ -10,7 +10,7 @@ RUN npm install -g pnpm@10.34.9 && pnpm install --frozen-lockfile
 COPY web ./
 RUN pnpm build
 
-FROM --platform=$BUILDPLATFORM golang:1.27.3-alpine AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine AS builder
 
 WORKDIR /build
 COPY go.mod go.sum ./
