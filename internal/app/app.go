@@ -88,8 +88,7 @@ type App struct {
 	// running holds the cancel function of every research task under way,
 	// by task id.
 	running sync.Map
-	// researching counts the research runs under way by API key id, for the
-	// keys that bound them.
+	// researching counts the research runs under way by API key id.
 	researchMu  sync.Mutex
 	researching map[int64]int
 }
@@ -384,12 +383,9 @@ func (a *App) view(caller Caller, tool string, o Override) (*Snapshot, error) {
 // function is called.
 func (a *App) admitResearch(caller Caller) (func(), error) {
 	limit := caller.Policy.Research.Concurrency
-	if limit <= 0 {
-		return func() {}, nil
-	}
 	a.researchMu.Lock()
 	defer a.researchMu.Unlock()
-	if a.researching[caller.KeyID] >= limit {
+	if limit > 0 && a.researching[caller.KeyID] >= limit {
 		return nil, fmt.Errorf("this API key already has %d research runs under way, which is as many as it may; wait for one to finish or stop it with research_cancel", limit)
 	}
 	a.researching[caller.KeyID]++

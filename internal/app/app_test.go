@@ -224,6 +224,23 @@ func TestKeyResearchConcurrency(t *testing.T) {
 	if _, err := a.admitResearch(caller); err != nil {
 		t.Fatalf("a finished run must free its place: %v", err)
 	}
+
+	// Runs admitted while the key was unbounded count once it is bounded.
+	caller = Caller{KeyID: 9}
+	first, _ = a.admitResearch(caller)
+	second, _ := a.admitResearch(caller)
+	caller.Policy.Research.Concurrency = 1
+	if _, err := a.admitResearch(caller); err == nil {
+		t.Fatal("two runs under way leave no room under a bound of one")
+	}
+	first()
+	if _, err := a.admitResearch(caller); err == nil {
+		t.Fatal("one run under way leaves no room under a bound of one")
+	}
+	second()
+	if _, err := a.admitResearch(caller); err != nil {
+		t.Fatalf("the finished runs must free their places: %v", err)
+	}
 }
 
 func TestUsageOfCountsWhatReachedUpstream(t *testing.T) {
