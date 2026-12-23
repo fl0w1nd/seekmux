@@ -106,6 +106,18 @@ run = '''
 { echo "web/src: use a token from src/styles/index.css instead (see web/DESIGN.md)" >&2; exit 1; }
 '''
 
+[tasks.vuln]
+description = "Look for known vulnerabilities in the Go code, the console and the worker"
+depends = ["vuln:go", "vuln:npm"]
+
+[tasks."vuln:go"]
+description = "govulncheck, the Go standard library included"
+run = "go run golang.org/x/vuln/cmd/govulncheck@latest ./..."
+
+[tasks."vuln:npm"]
+description = "pnpm audit of the console and the worker"
+run = ["pnpm --dir web audit", "pnpm --dir worker audit"]
+
 [tasks.test]
 description = "go vet, go test and the TypeScript checks"
 depends = ["test:go", "test:web", "test:worker"]

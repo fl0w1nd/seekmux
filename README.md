@@ -242,6 +242,7 @@ Node.js and pnpm at the versions in `mise.toml` and `mise.lock`.
 mise run dev      # local backend on :8787, console with hot reload on :5173
 mise run test     # go vet, go test, TypeScript check
 mise run lint     # what CI checks: gofmt, go mod tidy, go vet, types, workflows
+mise run vuln     # known vulnerabilities: govulncheck, pnpm audit
 mise run build    # console + bin/seekmux
 mise tasks        # everything else
 ```
