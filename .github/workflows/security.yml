@@ -1,21 +1,14 @@
 name: Security
 
-# The weekly run finds what was disclosed since the last change.
+# On a schedule rather than per change: what it finds depends on what has been
+# disclosed, not on the commit.
 on:
-  push:
-    branches:
-      - main
-  pull_request:
   schedule:
     - cron: "0 3 * * 1"
   workflow_dispatch:
 
 permissions:
   contents: read
-
-concurrency:
-  group: security-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
 
 jobs:
   vulnerabilities:
