@@ -16,6 +16,7 @@ import (
 	"github.com/fl0w1nd/seekmux/internal/config"
 	"github.com/fl0w1nd/seekmux/internal/core"
 	"github.com/fl0w1nd/seekmux/internal/fetch"
+	"github.com/fl0w1nd/seekmux/internal/llm"
 	"github.com/fl0w1nd/seekmux/internal/research"
 	"github.com/fl0w1nd/seekmux/internal/search"
 	"github.com/fl0w1nd/seekmux/internal/store"
@@ -511,5 +512,31 @@ func TestFailedCallResults(t *testing.T) {
 				t.Fatalf("fetch result=%+v", result)
 			}
 		})
+	}
+}
+
+func TestExtractionRetriesFirstChunkTimeout(t *testing.T) {
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		if attempts.Add(1) == 1 {
+			<-r.Context().Done()
+			return
+		}
+		writeModel(w, "answer")
+	}))
+	defer server.Close()
+	cfg := fakeModelConfig(traceApp(t), server.URL)
+	ctx := core.WithTrace(t.Context(), core.NewTrace())
+	m, err := llm.NewModel(ctx, cfg, "extract_test", server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = m.Chat(ctx, "extract", "same input", llm.ChatOptions{FirstChunkTimeout: 500 * time.Millisecond, TotalTimeout: 2 * time.Second, MaxRetries: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if attempts.Load() != 2 {
+		t.Fatalf("got %d attempts, want 2", attempts.Load())
 	}
 }

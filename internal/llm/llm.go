@@ -247,8 +247,11 @@ func (m *Model) Chat(ctx context.Context, system, user string, opt ChatOptions) 
 			ProviderOptions: m.Options,
 			MaxOutputTokens: m.outputLimit(opt.MaxOutputTokens),
 			MaxRetries:      &noRetries,
-			// Any part, reasoning included, shows the stream is alive.
-			OnChunk: func(fantasy.StreamPart) error {
+			// A timeout can itself emit an error chunk before any content.
+			OnChunk: func(part fantasy.StreamPart) error {
+				if part.Type == fantasy.StreamPartTypeError {
+					return nil
+				}
 				mu.Lock()
 				defer mu.Unlock()
 				if !started {
