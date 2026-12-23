@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -533,5 +534,69 @@ func TestRunsStopOnceTwoProvidersFindThePageGone(t *testing.T) {
 		if err != nil || out != "D" {
 			t.Fatalf("%s: out=%q err=%v", name, out, err)
 		}
+	}
+}
+
+func TestTheRateLimitHoldsForCallsThatQueued(t *testing.T) {
+	limit := config.RateLimit{Requests: 1, Window: 50 * time.Millisecond}
+	run := map[string]func(*Limits, []Provider[string, string]) (string, string, error){
+		"single": func(lim *Limits, p []Provider[string, string]) (string, string, error) {
+			return RunFallback(context.Background(), lim, p, "", RunOptions{Timeout: 5 * time.Second, SingleRetry: true})
+		},
+		"fallback": func(lim *Limits, p []Provider[string, string]) (string, string, error) {
+			return RunFallback(context.Background(), lim, p, "", RunOptions{Timeout: 5 * time.Second, Strategy: StrategyFallback})
+		},
+		"hedged": func(lim *Limits, p []Provider[string, string]) (string, string, error) {
+			return RunHedged(context.Background(), lim, p, "", RunOptions{Timeout: 5 * time.Second, SlowThreshold: 5 * time.Second})
+		},
+	}
+	for name, run := range run {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			// The first call outlasts the turns the others wait for.
+			sent := make(chan time.Time, 3)
+			p := provider("a", limit, func(ctx context.Context) (string, error) {
+				sent <- time.Now()
+				if len(sent) == 1 {
+					return "", Sleep(ctx, 250*time.Millisecond)
+				}
+				return "", nil
+			})
+			p.Concurrency = 1
+			lim := NewLimits()
+			var wg sync.WaitGroup
+			for range 3 {
+				wg.Go(func() {
+					if _, _, err := run(lim, []Provider[string, string]{p}); err != nil {
+						t.Error(err)
+					}
+				})
+			}
+			wg.Wait()
+			<-sent
+			second, third := <-sent, <-sent
+			if gap := third.Sub(second); gap < limit.Window-5*time.Millisecond {
+				t.Fatalf("two calls sent %v apart under a limit of one per %v", gap, limit.Window)
+			}
+		})
+	}
+}
+
+func TestQueueingCostsNoSecondRateSlot(t *testing.T) {
+	limit := config.RateLimit{Requests: 3, Window: time.Minute}
+	p := provider("a", limit, slow(20*time.Millisecond, ""))
+	p.Concurrency = 1
+	lim := NewLimits()
+	var wg sync.WaitGroup
+	for range 3 {
+		wg.Go(func() {
+			if _, _, err := RunFallback(context.Background(), lim, []Provider[string, string]{p}, "", RunOptions{Timeout: time.Second}); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if used := lim.Rate.Used("a", limit); used != 3 {
+		t.Fatalf("used = %d", used)
 	}
 }

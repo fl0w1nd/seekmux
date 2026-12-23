@@ -1,10 +1,14 @@
 package llm
 
 import (
+	"context"
+	"sync"
 	"testing"
+	"time"
 
 	"charm.land/fantasy"
 
+	"github.com/fl0w1nd/seekmux/internal/config"
 	"github.com/fl0w1nd/seekmux/internal/core"
 )
 
@@ -33,5 +37,38 @@ func TestOutputLimitIsTheTighterOne(t *testing.T) {
 		if got := limit(c.model, c.caller); got != c.want {
 			t.Errorf("model %d, caller %d: got %d, want %d", c.model, c.caller, got, c.want)
 		}
+	}
+}
+
+type slowFirst struct {
+	fantasy.LanguageModel
+	sent chan time.Time
+}
+
+func (m slowFirst) Generate(context.Context, fantasy.Call) (*fantasy.Response, error) {
+	m.sent <- time.Now()
+	if len(m.sent) == 1 {
+		time.Sleep(250 * time.Millisecond)
+	}
+	return &fantasy.Response{}, nil
+}
+
+func TestLimitedKeepsTheRateLimitForCallsThatQueued(t *testing.T) {
+	limit := config.RateLimit{Requests: 1, Window: 50 * time.Millisecond}
+	sent := make(chan time.Time, 3)
+	m := (&Model{Language: slowFirst{sent: sent}, Key: "m", RateLimit: limit, Concurrency: 1}).Limited(core.NewLimits())
+	var wg sync.WaitGroup
+	for range 3 {
+		wg.Go(func() {
+			if _, err := m.Language.Generate(context.Background(), fantasy.Call{}); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	<-sent
+	second, third := <-sent, <-sent
+	if gap := third.Sub(second); gap < limit.Window-5*time.Millisecond {
+		t.Fatalf("two calls sent %v apart under a limit of one per %v", gap, limit.Window)
 	}
 }

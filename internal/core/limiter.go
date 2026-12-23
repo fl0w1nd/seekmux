@@ -4,6 +4,7 @@ package core
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"time"
 
@@ -75,6 +76,30 @@ func (l *RateLimiter) Acquire(ctx context.Context, key string, limit config.Rate
 			return err
 		}
 	}
+}
+
+// restamp moves the slot that was taken just before the given time to now. It
+// returns false if that slot has expired and others have filled the window.
+func (l *RateLimiter) restamp(key string, limit config.RateLimit, taken time.Time) bool {
+	if limit.Requests <= 0 {
+		return true
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := time.Now()
+	stamps := l.valid(key, limit, now)
+	for i := len(stamps) - 1; i >= 0; i-- {
+		if !stamps[i].After(taken) {
+			stamps = slices.Delete(stamps, i, i+1)
+			break
+		}
+	}
+	free := len(stamps) < limit.Requests
+	if free {
+		stamps = append(stamps, now)
+	}
+	l.windows[key] = stamps
+	return free
 }
 
 // Used returns how many slots of the window are taken.

@@ -30,7 +30,7 @@ func (l *limitedModel) acquire(ctx context.Context) (func(), error) {
 	if err := l.limits.Rate.Acquire(ctx, l.key, l.rate); err != nil {
 		return nil, err
 	}
-	return l.limits.Concurrency.Acquire(ctx, l.key, l.concurrency)
+	return l.limits.Enter(ctx, l.key, l.rate, l.concurrency)
 }
 
 func (l *limitedModel) Generate(ctx context.Context, call fantasy.Call) (*fantasy.Response, error) {

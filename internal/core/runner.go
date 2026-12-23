@@ -46,6 +46,21 @@ func NewLimits() *Limits {
 	return &Limits{Rate: NewRateLimiter(), Concurrency: NewConcurrencyLimiter(), Breaker: NewBreaker()}
 }
 
+// Enter takes a concurrency slot for a call that has just taken its rate slot.
+// The rate slot counts from when the call leaves the queue and is sent.
+func (l *Limits) Enter(ctx context.Context, key string, rate config.RateLimit, concurrency int) (func(), error) {
+	taken := time.Now()
+	release, err := l.Concurrency.Acquire(ctx, key, concurrency)
+	if err != nil || l.Rate.restamp(key, rate, taken) {
+		return release, err
+	}
+	if err := l.Rate.Acquire(ctx, key, rate); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
+}
+
 const (
 	// StrategyWait blocks on a rate-limited provider until a slot frees.
 	StrategyWait = "wait"
@@ -209,7 +224,7 @@ func report[In, Out any](ctx context.Context, lim *Limits, p Provider[In, Out], 
 
 func execute[In, Out any](ctx context.Context, lim *Limits, p Provider[In, Out], in In, opt RunOptions) (Out, error) {
 	ctx, span := attemptSpan(ctx, p, opt)
-	release, err := lim.Concurrency.Acquire(ctx, p.limitKey(), p.Concurrency)
+	release, err := lim.Enter(ctx, p.limitKey(), p.RateLimit, p.Concurrency)
 	if err != nil {
 		var zero Out
 		span.End(err)
@@ -496,7 +511,7 @@ func RunHedged[In, Out any](ctx context.Context, lim *Limits, providers []Provid
 			go func() {
 				timer := time.AfterFunc(opt.SlowThreshold, func() { slow <- struct{}{} })
 				defer timer.Stop()
-				release, err := lim.Concurrency.Acquire(runCtx, p.limitKey(), p.Concurrency)
+				release, err := lim.Enter(runCtx, p.limitKey(), p.RateLimit, p.Concurrency)
 				if err != nil {
 					results <- result{name: p.Name, err: err}
 					return
