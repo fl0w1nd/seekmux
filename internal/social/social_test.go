@@ -59,10 +59,10 @@ func run(t *testing.T, cfg *config.Config, w Workers, args XArgs) XResult {
 func TestValidateAppliesDefaults(t *testing.T) {
 	cfg := xConfig(t)
 	args := XArgs{Query: "  mcp  "}
-	if err := args.Validate(cfg); err != nil || args.Query != "mcp" || args.Sort != SortTop || args.MaxResults != DefaultMaxResults {
+	if err := args.Validate(cfg); err != nil || args.Query != "mcp" || args.Sort != SortLatest || args.MaxResults != DefaultMaxResults {
 		t.Fatalf("args = %+v, err = %v", args, err)
 	}
-	for _, bad := range []XArgs{{}, {Query: "q", Sort: "best"}, {Query: "q", MaxResults: 51}, {Query: "q", TimeRange: "hour"}} {
+	for _, bad := range []XArgs{{}, {Query: "q", Sort: "best"}, {Query: "q", Sort: "top"}, {Query: "q", MaxResults: 51}, {Query: "q", TimeRange: "hour"}} {
 		if err := bad.Validate(cfg); err == nil {
 			t.Fatalf("%+v must be refused", bad)
 		}

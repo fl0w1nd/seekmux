@@ -25,12 +25,13 @@ const (
 	DefaultMaxResults = 10
 	MaxResults        = 50
 
-	SortTop    = "top"
 	SortLatest = "latest"
 )
 
-// Sorts are the values of x_search's sort argument.
-var Sorts = []string{SortTop, SortLatest}
+// Sorts are the values of x_search's sort argument. X's "top" order is off for
+// now: OpenCLI 2.2.0 fails the whole search over the "are these results
+// relevant?" prompt X puts among the top posts.
+var Sorts = []string{SortLatest}
 
 // Workers runs searches on the workers connected to the gateway, each by its
 // id.
@@ -70,7 +71,7 @@ func (a *XArgs) Validate(cfg *config.Config) error {
 	if a.Query = strings.TrimSpace(a.Query); a.Query == "" {
 		return fmt.Errorf("query is required")
 	}
-	if a.Sort = cmp.Or(strings.TrimSpace(a.Sort), SortTop); !slices.Contains(Sorts, a.Sort) {
+	if a.Sort = cmp.Or(strings.TrimSpace(a.Sort), SortLatest); !slices.Contains(Sorts, a.Sort) {
 		return fmt.Errorf("sort must be one of: %s", strings.Join(Sorts, ", "))
 	}
 	if a.MaxResults == 0 {

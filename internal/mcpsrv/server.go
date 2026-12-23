@@ -289,8 +289,8 @@ func newServer(a *app.App, key store.APIKey, version string, r *http.Request) *m
 				"properties": {
 					"query": {"type": "string", "minLength": 1,
 						"description": "An X search query. X's operators work, e.g. from:user, \"exact phrase\", lang:en, -filter:replies, min_faves:100, until:2026-01-31."},
-					"sort": {"type": "string", "enum": ` + enum(social.Sorts) + `, "default": "` + social.SortTop + `",
-						"description": "top: X's most relevant posts. latest: newest first."},
+					"sort": {"type": "string", "enum": ` + enum(social.Sorts) + `, "default": "` + social.SortLatest + `",
+						"description": "latest: newest first."},
 					"maxResults": {"type": "integer", "minimum": 1, "maximum": ` + strconv.Itoa(social.MaxResults) + `, "default": ` + strconv.Itoa(social.DefaultMaxResults) + `, "description": "Max posts"},
 					"time_range": {"type": "string", "enum": ` + enum(search.TimeRanges) + `,
 						"description": "Only posts from the last day, week, month or year."}
